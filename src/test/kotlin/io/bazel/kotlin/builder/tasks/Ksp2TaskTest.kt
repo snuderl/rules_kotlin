@@ -334,10 +334,12 @@ class Ksp2TaskTest {
     val jar = tmp.newFile("out.jar")
     Ksp2Task().packageDirectoriesToJar(jar.absolutePath, listOf(src.toPath()))
 
-    val fixed = GregorianCalendar(1980, 0, 1, 0, 0, 0).timeInMillis
+    // The entry times JarCreator and singlejar --normalize write: 2010-01-01 00:00:00, and 2 seconds later for classes.
+    val dirTime = GregorianCalendar(2010, 0, 1, 0, 0, 0).timeInMillis
     JarFile(jar).use { jf ->
-      val times = jf.entries().toList().map { it.time }.distinct()
-      assertThat(times).containsExactly(fixed)
+      val times = jf.entries().toList().associate { it.name to it.time }
+      assertThat(times["pkg/Some.class"]).isEqualTo(dirTime + 2000)
+      assertThat(times.filterKeys { !it.endsWith(".class") }.values.distinct()).containsExactly(dirTime)
     }
   }
 

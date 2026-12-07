@@ -21,6 +21,7 @@ import io.bazel.kotlin.builder.utils.ArgMap
 import io.bazel.kotlin.builder.utils.ArgMaps
 import io.bazel.kotlin.builder.utils.Flag
 import io.bazel.kotlin.builder.utils.fingerprintOf
+import io.bazel.kotlin.builder.utils.jars.JarHelper
 import io.bazel.worker.Status
 import io.bazel.worker.Work
 import io.bazel.worker.WorkerContext
@@ -31,7 +32,6 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.GregorianCalendar
 import java.util.concurrent.ConcurrentHashMap
 import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
@@ -130,11 +130,11 @@ class Ksp2Task : Work {
       classLoaderCache.clear()
     }
 
-    // Fixed epoch (1980-01-01 00:00:00 UTC) for reproducible jar timestamps.
-    // Matches Bazel's JarHelper.DEFAULT_TIMESTAMP convention.
-    private val FIXED_JAR_TIMESTAMP = GregorianCalendar(1980, 0, 1, 0, 0, 0).timeInMillis
-
-    private fun jarEntry(name: String) = JarEntry(name).also { it.time = FIXED_JAR_TIMESTAMP }
+    // The normalized entry times JarCreator and singlejar --normalize write.
+    private fun jarEntry(name: String) =
+      JarEntry(name).also {
+        it.time = JarHelper.normalizedTimestamp(name)
+      }
   }
 
   override fun invoke(
