@@ -29,8 +29,8 @@ import java.util.zip.CRC32
 
 /**
  * A simple helper class for creating Jar files. All Jar entries are sorted alphabetically. Allows
- * normalization of Jar entries by setting the timestamp of non-.class files to the DOS epoch.
- * Timestamps of .class files are set to the DOS epoch + 2 seconds (The zip timestamp granularity)
+ * normalization of Jar entries by setting the timestamp of non-.class files to [DEFAULT_TIMESTAMP].
+ * Timestamps of .class files are set to [DEFAULT_TIMESTAMP] + 2 seconds (The zip timestamp granularity)
  * Adjusting the timestamp for .class files is necessary since otherwise javac will recompile java
  * files if both the java file and its .class file are present.
  */
@@ -45,22 +45,6 @@ open class JarHelper internal constructor(
 
   // The state needed to create the Jar
   private val names: MutableSet<String> = HashSet()
-
-  /**
-   * Returns the normalized timestamp for a jar entry based on its name. This is necessary since
-   * javac will, when loading a class X, prefer a source file to a class file, if both files have
-   * the same timestamp. Therefore, we need to adjust the timestamp for class files to slightly
-   * after the normalized time.
-   *
-   * @param name The name of the file for which we should return the normalized timestamp.
-   * @return the time for a new Jar file entry in milliseconds since the epoch.
-   */
-  private fun normalizedTimestamp(name: String): Long =
-    if (name.endsWith(".class")) {
-      DEFAULT_TIMESTAMP + MINIMUM_TIMESTAMP_INCREMENT
-    } else {
-      DEFAULT_TIMESTAMP
-    }
 
   /**
    * Returns the time for a new Jar file entry in milliseconds since the epoch. Uses JarCreator.DEFAULT_TIMESTAMP]
@@ -185,10 +169,12 @@ open class JarHelper internal constructor(
     const val MANIFEST_DIR = "META-INF/"
     const val MANIFEST_NAME = JarFile.MANIFEST_NAME
 
-    // Normalized timestamp for zip entries
-    // We do not include the system's default timezone and locale and additionally avoid the unix epoch
-    // to ensure Java's zip implementation does not add the System's timezone into the extra field of the zip entry
-    val DEFAULT_TIMESTAMP = GregorianCalendar(1980, Calendar.FEBRUARY, 1, 0, 0, 0).getTimeInMillis()
+    // Normalized timestamp for zip entries: 2010-01-01 00:00:00, the time singlejar --normalize and Bazel's
+    // JavaBuilder JarHelper write, so a jar the builder writes matches a folded one.
+    // The calendar is in the system's default timezone, the one Java's zip implementation uses to turn the time
+    // into the entry's DOS date and time, so the DOS fields read 2010-01-01 00:00:00 in every timezone. Like the
+    // unix epoch, a time outside the DOS range (1980-2107) would make it add an extended timestamp extra field.
+    val DEFAULT_TIMESTAMP = GregorianCalendar(2010, Calendar.JANUARY, 1, 0, 0, 0).getTimeInMillis()
 
     // These attributes are used by JavaBuilder, Turbine, and ijar.
     // They must all be kept in sync.
@@ -198,5 +184,21 @@ open class JarHelper internal constructor(
     // ZIP timestamps have a resolution of 2 seconds.
     // see http://www.info-zip.org/FAQ.html#limits
     const val MINIMUM_TIMESTAMP_INCREMENT = 2000L
+
+    /**
+     * Returns the normalized timestamp for a jar entry based on its name. This is necessary since
+     * javac will, when loading a class X, prefer a source file to a class file, if both files have
+     * the same timestamp. Therefore, we need to adjust the timestamp for class files to slightly
+     * after the normalized time.
+     *
+     * @param name The name of the file for which we should return the normalized timestamp.
+     * @return the time for a new Jar file entry in milliseconds since the epoch.
+     */
+    fun normalizedTimestamp(name: String): Long =
+      if (name.endsWith(".class")) {
+        DEFAULT_TIMESTAMP + MINIMUM_TIMESTAMP_INCREMENT
+      } else {
+        DEFAULT_TIMESTAMP
+      }
   }
 }
