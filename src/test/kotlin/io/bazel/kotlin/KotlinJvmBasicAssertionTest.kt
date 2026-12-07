@@ -16,6 +16,8 @@
 package io.bazel.kotlin
 
 import org.junit.Test
+import java.util.jar.JarFile
+import kotlin.test.assertEquals
 
 class KotlinJvmBasicAssertionTest : KotlinAssertionTestCase("src/test/data/jvm/basic") {
   @Test
@@ -124,6 +126,58 @@ class KotlinJvmBasicAssertionTest : KotlinAssertionTestCase("src/test/data/jvm/b
       description = "The kotlin rules should support the module_name attribute"
     ) {
       assertContainsEntries("META-INF/hello-module.kotlin_module")
+    }
+  }
+
+  /** The parts of a jar a fold normalizes, with the target's name taken out of the entry names. */
+  private data class JarShape(
+    val entries: List<String>,
+    val methods: Map<String, Int>,
+    val times: Map<String, java.time.LocalDateTime>,
+    val targetLabel: String?,
+    val injectingRuleKind: String?,
+  )
+
+  private fun JarFile.shape(targetName: String): JarShape {
+    val entries = entries().toList()
+    fun name(entry: String) = entry.replace(targetName, "<name>")
+    return JarShape(
+      entries = entries.map { name(it.name) },
+      // singlejar deflates the manifest and the KotlinBuilder stores it; both deflate every other file.
+      methods = entries.filter { it.name != JarFile.MANIFEST_NAME }.associate { name(it.name) to it.method },
+      times = entries.associate { name(it.name) to it.timeLocal },
+      targetLabel = manifest.mainAttributes.getValue("Target-Label")?.replace(targetName, "<name>"),
+      injectingRuleKind = manifest.mainAttributes.getValue("Injecting-Rule-Kind"),
+    )
+  }
+
+  @Test
+  fun testBuilderWrittenJarHasTheShapeOfAFoldedJar() {
+    // Both targets compile helloworld/Main.kt. test_manifest_lines_lib has manifest_lines, so singlejar folds its
+    // jar; test_module_name_lib is Kotlin only, so the KotlinBuilder writes its jar and no fold runs.
+    lateinit var folded: JarShape
+    jarTestCase("test_manifest_lines_lib.jar", description = "A folded jar") {
+      folded = shape("test_manifest_lines_lib")
+    }
+    jarTestCase(
+      "test_module_name_lib.jar",
+      description = "A jar the KotlinBuilder writes should have the entries, entry order, compression, entry " +
+        "times and rule attributes of a folded jar",
+    ) {
+      val direct = shape("test_module_name_lib")
+      assertEquals(
+        listOf(
+          "META-INF/",
+          "META-INF/MANIFEST.MF",
+          "META-INF/src_test_data_jvm_basic-<name>.kotlin_module",
+          "helloworld/",
+          "helloworld/Main.class",
+        ),
+        direct.entries,
+      )
+      assertEquals(folded, direct)
+      assertEquals("kt_jvm_library", direct.injectingRuleKind)
+      assertEquals(java.time.LocalDateTime.of(2010, 1, 1, 0, 0, 2), direct.times["helloworld/Main.class"])
     }
   }
 

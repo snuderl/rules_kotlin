@@ -290,8 +290,18 @@ def _manifest_lines(ctx, rule_attributes):
             fail("manifest_lines entry %r: Multi-Release takes `true` or `false`; singlejar drops any other value" % line, attr = "manifest_lines")
     return lines
 
+def _target_manifest_lines(ctx, rule_kind):
+    """The manifest_lines of the target, which only the runtime fold writes into its jar."""
+    return _manifest_lines(ctx, [name for name, _ in _rule_manifest_attributes(ctx, rule_kind)])
+
 def _fold_jars_action(ctx, rule_kind, toolchains, output_jar, input_jars, action_type = ""):
-    """Set up an action to Fold the input jars into a normalized output jar."""
+    """Set up an action to Fold the input jars into a normalized output jar.
+
+    Nothing is folded when the only input is the output itself: the KotlinBuilder wrote it there.
+    """
+    if input_jars == [output_jar]:
+        return
+
     args = ctx.actions.args()
     args.add_all([
         "--normalize",
@@ -302,10 +312,9 @@ def _fold_jars_action(ctx, rule_kind, toolchains, output_jar, input_jars, action
 
     # singlejar ignores the manifest of every input jar and writes one from these lines. The runtime jar takes the
     # lines of the target after the two attributes the rules write; the compile jar takes the two attributes only.
-    rule_attributes = _rule_manifest_attributes(ctx, rule_kind)
-    manifest_lines = ["%s: %s" % (name, value) for name, value in rule_attributes]
+    manifest_lines = ["%s: %s" % (name, value) for name, value in _rule_manifest_attributes(ctx, rule_kind)]
     if action_type == "Runtime":
-        manifest_lines = manifest_lines + _manifest_lines(ctx, [name for name, _ in rule_attributes])
+        manifest_lines = manifest_lines + _target_manifest_lines(ctx, rule_kind)
     args.add_all(["--deploy_manifest_lines"] + manifest_lines)
     args.add("--output", output_jar)
     args.add_all(input_jars, before_each = "--sources")
@@ -995,15 +1004,27 @@ def _run_remaining_compile(prep, kapt_result, ksp_result):
     compile_jars = []
     output_jars = kapt_out + ksp_out
 
+    # The inputs each fold merges besides the Kotlin jars, known before the Kotlin build: when a fold would have only
+    # the Kotlin jar to merge, the KotlinBuilder writes that jar at the fold's output and _fold_jars_action skips the
+    # fold. The jar is written in place rather than symlinked, since the JVM resolves classpath symlinks to the real
+    # jar name.
+    ksp_generated_java_src_jars = generated_ksp_src_jars and is_ksp_processor_generating_java(ctx.attr.plugins)
+    compiles_java = bool(srcs.java or generated_kapt_src_jars or srcs.src_jars or ksp_generated_java_src_jars)
+    resource_jars = []
+    if len(ctx.files.resources) + len(extra_resources) > 0:
+        resource_jars.append(_build_resourcejar_action(ctx, toolchains, extra_resources))
+    resource_jars.extend(ctx.files.resource_jars)
+    runtime_fold_merges = bool(compiles_java or output_jars or resource_jars or _target_manifest_lines(ctx, rule_kind))
+
     compilation_outputs = []
     ap_generated_src_jar = None
 
     # Build Kotlin
     kt_runtime_jar = None
     if has_kt_sources:
-        kt_runtime_jar = ctx.actions.declare_file(ctx.label.name + "-kt.jar")
+        kt_runtime_jar = ctx.actions.declare_file(ctx.label.name + "-kt.jar") if runtime_fold_merges else outputs.jar
         if not "kt_abi_plugin_incompatible" in ctx.attr.tags and toolchains.kt.experimental_use_abi_jars == True:
-            kt_compile_jar = ctx.actions.declare_file(ctx.label.name + "-kt.abi.jar")
+            kt_compile_jar = ctx.actions.declare_file(ctx.label.name + "-kt.abi.jar") if compiles_java else compile_jar
             kt_action_outputs = {
                 "abi_jar": kt_compile_jar,
                 "output": kt_runtime_jar,
@@ -1048,8 +1069,7 @@ def _run_remaining_compile(prep, kapt_result, ksp_result):
     # Build Java
     # If there is Java source or KAPT/KSP generated Java source compile that Java and fold it into
     # the final ABI jar. Otherwise just use the KT ABI jar as final ABI jar.
-    ksp_generated_java_src_jars = generated_ksp_src_jars and is_ksp_processor_generating_java(ctx.attr.plugins)
-    if srcs.java or generated_kapt_src_jars or srcs.src_jars or ksp_generated_java_src_jars:
+    if compiles_java:
         if has_kt_sources and (not annotation_processors or not srcs.kt):
             # The Java half needs the full Kotlin output. Kotlin-only targets
             # have no consumer for this JavaInfo.
@@ -1176,10 +1196,7 @@ def _run_remaining_compile(prep, kapt_result, ksp_result):
 
     generated_src_jars = generated_kapt_src_jars + generated_ksp_src_jars
 
-    # If this rule has any resources declared setup a singlejar action to turn them into a jar.
-    if len(ctx.files.resources) + len(extra_resources) > 0:
-        output_jars.append(_build_resourcejar_action(ctx, toolchains, extra_resources))
-    output_jars.extend(ctx.files.resource_jars)
+    output_jars.extend(resource_jars)
 
     # Merge outputs into final runtime jar.
     output_jar = outputs.jar
