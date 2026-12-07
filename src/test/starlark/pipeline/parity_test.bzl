@@ -37,11 +37,12 @@ def _assert_kapt_before_ksp_in_runtime_fold(env, got):
     if kapt_indices[0] >= ksp_indices[0]:
         env.fail("KAPT output must precede KSP output in the runtime fold inputs (KAPT-before-KSP order): %s" % argv)
 
-# plain: no KAPT, no KSP, no Java -- the baseline path with every phase's gate unmet.
+# plain: no KAPT, no KSP, no Java -- the baseline path with every phase's gate unmet. The KotlinBuilder
+# writes the runtime jar itself, so there is no runtime fold.
 def _plain_library_parity(env, got):
-    for mnemonic in ["KotlinCompile", "KotlinFoldJarsAbi", "KotlinFoldJarsRuntime", "JdepsMerge"]:
+    for mnemonic in ["KotlinCompile", "KotlinFoldJarsAbi", "JdepsMerge"]:
         _assert_exactly_once(env, got, mnemonic)
-    for mnemonic in ["KotlinKapt", "KotlinKsp2", "Javac"]:
+    for mnemonic in ["KotlinKapt", "KotlinKsp2", "Javac", "KotlinFoldJarsRuntime"]:
         _assert_absent(env, got, mnemonic)
 
 def _test_it_shared_kapt_ksp_pipeline_parity_plain(test):
